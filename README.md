@@ -118,10 +118,10 @@ sequenceDiagram
     Bot->>OAI: embeddings.create(text)
     OAI-->>Bot: vector[1536]
 
-    Bot->>Pine: query_vector(vector, top_k=5)
-    Pine->>DB: POST /query
-    DB-->>Pine: matches[{id, score, metadata}]
-    Pine-->>Bot: top-5 воспоминаний
+    Bot->>Pine: query_vector(vector, top_k=5,\nfilter={user_id: $eq uid})
+    Pine->>DB: POST /query  {filter: {user_id: uid}}
+    DB-->>Pine: matches[{id, score, metadata}] — только этого пользователя
+    Pine-->>Bot: top-5 воспоминаний пользователя
 
     alt Сообщение содержит ключевые слова
         Bot->>OAI: embeddings.create(text)
@@ -156,7 +156,7 @@ sequenceDiagram
     TG->>Bot: handle_save(message)
     Bot->>OAI: embeddings.create(text)
     OAI-->>Bot: vector[1536]
-    Bot->>Pine: upsert_vectors([{id:"manual_uuid", values, metadata:{type:"manual"}}])
+    Bot->>Pine: upsert_vectors([{id:"manual_uuid", values,\nmetadata:{type:"manual", user_id:uid}}])
     Pine->>DB: POST /vectors/upsert
     DB-->>Pine: {upserted_count: 1}
     Bot->>TG: "Запомнил ✅"
@@ -188,7 +188,7 @@ classDiagram
     class BotMemoryLayer {
         +get_embedding(text) list~float~
         +save_memory(text, user_id, memory_type) None
-        +get_relevant_memories(query, top_k) list~dict~
+        +get_relevant_memories(query, user_id, top_k) list~dict~
         +should_auto_save(text) bool
         +build_context(memories) str
         +ask_gpt(user_message, memories) str
@@ -212,14 +212,37 @@ classDiagram
 
 ```mermaid
 flowchart TD
-    A([Входящее сообщение]) --> B[get_relevant_memories\ntop-5 из Pinecone]
+    A([Входящее сообщение]) --> B[get_relevant_memories\ntop-5 из Pinecone\nfilter: user_id == uid]
     B --> C{should_auto_save?\nключевые слова}
-    C -- Да --> D[save_memory\ntype=auto]
+    C -- Да --> D[save_memory\ntype=auto\nmetadata: user_id]
     C -- Нет --> E[Пропустить сохранение]
     D --> F[build_context\nиз matches]
     E --> F
     F --> G[ask_gpt\nsystem prompt + context + user]
     G --> H[Ответ пользователю]
+```
+
+---
+
+## Изоляция памяти по пользователям
+
+Каждый вектор хранит `user_id` в метаданных. При поиске передаётся `filter_dict`:
+
+```python
+filter_dict={"user_id": {"$eq": str(user_id)}}
+```
+
+Pinecone применяет фильтр до ранжирования — возвращаются только воспоминания конкретного пользователя. Воспоминания разных пользователей физически хранятся в одном индексе и namespace, но логически полностью изолированы.
+
+```
+Индекс: textembedingmv  /  namespace: memories
+┌─────────────────────────────────────────────┐
+│  id: auto_<uuid>                            │
+│  metadata:                                  │
+│    content : "Мне нравится жёлтый Beetle"   │
+│    user_id : "123456789"    ← фильтр здесь  │
+│    type    : "auto"                         │
+└─────────────────────────────────────────────┘
 ```
 
 ---
@@ -268,6 +291,15 @@ flowchart TD
 Ответ из памяти на вопрос о цвете машины:
 ![Вопрос из памяти](Screenshots/Вопрос%20из%20памяти.png)
 
+Запросы в `search_demo` с наглядным выводом ID, score и текста:
+![Запросы Test](Screenshots/Запросы%20Test.png)
+
+Ответ бота и автосохранение воспоминания:
+![Ответ и запоминание](Screenshots/Ответ%20и%20запоминание%20.png)
+
+Лог сохранённого воспоминания:
+![Logging Saved Memory](Screenshots/LoggingSavedMemory.png)
+
 ---
 
 ## Быстрый старт
@@ -283,6 +315,33 @@ python test.py
 
 # 4. Запустить бота
 python bot.py
+```
+
+### Пример вывода search_demo
+
+```
+======================================================================
+  Запрос: Какой автомобиль стал символом эпохи хиппи?
+======================================================================
+  [1] id=89      score=0.4633  Volkswagen Beetle считается иконой автомобильного дизайна XX века.
+  [2] id=53      score=0.4295  После Второй мировой войны Volkswagen Beetle стал символом доступной мобильности.
+  [3] id=62      score=0.4072  В 1960-х годах Volkswagen Beetle стал частью поп-культуры и символом свободы.
+  [4] id=63      score=0.3679  Фильм о Херби сделал Volkswagen Beetle ещё более популярным в массовой культуре.
+  [5] id=99      score=0.3258  Volkswagen Beetle ассоциируется с простотой, надёжностью и неповторимым стилем.
+
+======================================================================
+  Запрос: Расскажи про спортивные версии Nissan Juke
+======================================================================
+  [1] id=6       score=0.7104  Nissan Juke Nismo получил спортивные настройки подвески и кузова.
+  [2] id=28      score=0.6903  Некоторые версии Nissan Juke имеют пресеты выбора режимов езды: Normal, Sport, Eco.
+  [3] id=12      score=0.6409  Модель Nissan Juke популярна благодаря выразительному экстерьеру.
+
+======================================================================
+  Запрос: Когда прекратили выпуск Volkswagen Beetle?
+======================================================================
+  [1] id=96      score=0.7332  В 2019 году Volkswagen официально завершил производство модели Beetle.
+  [2] id=52      score=0.6168  История Volkswagen Beetle начинается в конце 1930-х годов в Германии.
+  [3] id=69      score=0.6128  В Мексике классический Volkswagen Beetle выпускали вплоть до 2003 года.
 ```
 
 ---

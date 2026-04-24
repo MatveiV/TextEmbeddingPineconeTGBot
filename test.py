@@ -238,14 +238,32 @@ def main() -> None:
     print("Index stats:", pine_client.describe_index_stats())
 
 
-def search_demo() -> None:
-    """Демонстрация семантического поиска по индексу 'textembeddingmv'."""
+def _print_results(query: str, matches: list) -> None:
+    """Красиво выводит результаты поиска: ID, score и текст каждого совпадения."""
+    print(f"\n{'='*70}")
+    print(f"  Запрос: {query}")
+    print(f"{'='*70}")
+    if not matches:
+        print("  Совпадений не найдено.")
+        return
+    for rank, m in enumerate(matches, 1):
+        vid   = m.get("id", "—")
+        score = m.get("score", 0.0)
+        text  = m.get("metadata", {}).get("text", "")
+        print(f"  [{rank}] id={vid:<6}  score={score:.4f}  {text}")
+    print()
 
+
+def search_demo() -> None:
+    """Демонстрация семантического поиска по индексу 'textembeddingmv'.
+
+    Выполняет несколько запросов и выводит ID, score и текст каждого
+    совпадения для наглядной проверки качества поиска.
+    """
     pinecone_key = os.getenv("PINECONE_API_KEY")
     if not pinecone_key:
         raise ValueError("PINECONE_API_KEY is empty. Fill it in .env file.")
 
-    # Подключаемся к уже существующему индексу через наш клиент из pine.py
     pine_client = PineconeVectorClient(
         api_key=pinecone_key,
         index_name="textembeddingmv",
@@ -255,23 +273,20 @@ def search_demo() -> None:
         region=os.getenv("PINECONE_REGION", "us-east-1"),
     )
 
-    # ---------------------------------------------------------------------------
-    # Запрос 1: символ эпохи хиппи
-    # ---------------------------------------------------------------------------
-    query_1 = "Какой автомобиль стал символом эпохи хиппи?"
-    print(f"Query 1: {query_1}")
-    data = pine_client.query_vector(get_embedding(query_1))
-    print(data)
+    queries = [
+        "Какой автомобиль стал символом эпохи хиппи?",
+        "Какой автомобиль имеет беспроводную связь Wi-Fi внутри салона?",
+        "Расскажи про спортивные версии Nissan Juke",
+        "Когда прекратили выпуск Volkswagen Beetle?",
+        "Какой кроссовер подходит для городской парковки?",
+    ]
 
-    print("\n" + "=" * 60 + "\n")
-
-    # ---------------------------------------------------------------------------
-    # Запрос 2: беспроводная связь / Wi-Fi в салоне
-    # ---------------------------------------------------------------------------
-    query_2 = "Какой автомобиль имеет систему дистанционной связи для беспроводной связи внутри салона с интернетом?"
-    print(f"Query 2: {query_2}")
-    data = pine_client.query_vector(get_embedding(query_2))
-    print(data)
+    for query in queries:
+        result = pine_client.query_vector(
+            vector=get_embedding(query),
+            top_k=5,
+        )
+        _print_results(query, result.get("matches", []))
 
 
 if __name__ == "__main__":

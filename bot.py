@@ -97,15 +97,19 @@ def save_memory(text: str, user_id: int, memory_type: str = "auto") -> None:
     logger.info("Saved memory [%s] for user %s: %.60s...", memory_type, user_id, text)
 
 
-def get_relevant_memories(query: str, top_k: int = 5) -> list[dict]:
-    """Возвращает топ-K совпадений из Pinecone (без фильтра по user_id)."""
+def get_relevant_memories(query: str, user_id: int, top_k: int = 5) -> list[dict]:
+    """Возвращает топ-K совпадений из Pinecone, отфильтрованных по user_id."""
     result = pine_client.query_vector(
         vector=get_embedding(query),
         top_k=top_k,
+        filter_dict={"user_id": {"$eq": str(user_id)}},
         namespace=MEMORY_NAMESPACE,
     )
     matches = result.get("matches", [])
-    logger.info("Found %d relevant memories for query: %.60s...", len(matches), query)
+    logger.info(
+        "Found %d relevant memories for user %s, query: %.60s...",
+        len(matches), user_id, query,
+    )
     return matches
 
 
@@ -206,8 +210,8 @@ def handle_message(message: telebot.types.Message) -> None:
 
     user_id = message.from_user.id
 
-    # 1. Получаем топ-5 релевантных воспоминаний из Pinecone
-    relevant_memories = get_relevant_memories(user_text, top_k=5)
+    # 1. Получаем топ-5 релевантных воспоминаний из Pinecone только этого пользователя
+    relevant_memories = get_relevant_memories(user_text, user_id=user_id, top_k=5)
 
     # 2. Автосохранение по ключевым словам
     if should_auto_save(user_text):
